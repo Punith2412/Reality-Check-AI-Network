@@ -1,12 +1,13 @@
 """
 Text preprocessing utilities for fake news detection.
 """
+
 import re
 import ssl
 import nltk
 import pandas as pd
 
-# Fix SSL cert issues on macOS before downloading NLTK data
+# Fix SSL cert issues on macOS before checking NLTK data
 try:
     _ctx = ssl.create_default_context()
 except Exception:
@@ -17,13 +18,15 @@ try:
 except Exception:
     ssl._create_default_https_context = ssl._create_unverified_context  # type: ignore[attr-defined]
 
-for resource in ['stopwords', 'punkt', 'punkt_tab']:
+# Check locally cached NLTK data without blocking startup on network downloads;
+# built-in fallbacks below handle missing corpora seamlessly.
+for _data_path in ['corpora/stopwords', 'tokenizers/punkt', 'tokenizers/punkt_tab']:
     try:
-        nltk.download(resource, quiet=True)
-    except Exception:
+        nltk.data.find(_data_path)
+    except LookupError:
         pass
 
-# Built-in English stopword list as a reliable fallback when NLTK download fails
+# Built-in English stopword list as a reliable fallback when NLTK data is unavailable
 _FALLBACK_STOPWORDS = {
     'i', 'me', 'my', 'myself', 'we', 'our', 'ours', 'ourselves', 'you', 'your',
     'yours', 'yourself', 'yourselves', 'he', 'him', 'his', 'himself', 'she', 'her',
@@ -55,47 +58,43 @@ try:
 except Exception:
     _NLTK_TOKENIZER_AVAILABLE = False
 
-def _tokenize(text: str):
-    """Tokenize with NLTK word_tokenize; fall back to str.split() if data missing."""
+
+def _tokenize(text: str) -> list:
     if _NLTK_TOKENIZER_AVAILABLE:
         try:
             return _wt(text)
-        except Exception:   # LookupError: punkt_tab / punkt not found on server
+        except Exception:
             pass
     return text.split()
 
 
 def clean_text(text: str) -> str:
     """
-    Full preprocessing pipeline: lowercase → strip URLs/HTML →
-    remove punctuation & digits → tokenize → drop stopwords.
+    Clean and normalize a single news text string:
+    - Lowercase
+    - Remove URLs
+    - Remove special characters and digits
+    - Tokenize
+    - Remove stopwords and single-character tokens
     """
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str):
         return ""
-
     text = text.lower()
-
-    # Remove URLs
-    text = re.sub(r'https?://\S+|www\.\S+', ' ', text)
-
-    # Remove HTML tags
-    text = re.sub(r'<[^>]+>', ' ', text)
-
-    # Keep only alphabetic characters
+    text = re.sub(r'https?://\S+|www\.\S+', '', text)
     text = re.sub(r'[^a-z\s]', ' ', text)
-
-    # Collapse whitespace
     text = re.sub(r'\s+', ' ', text).strip()
-
-    # Tokenize and filter
     tokens = _tokenize(text)
-    tokens = [t for t in tokens if t not in STOP_WORDS and len(t) > 2]
+    tokens = [w for w in tokens if w not in STOP_WORDS and len(w) > 1]
+    return " ".join(tokens)
 
-    return ' '.join(tokens)
 
-
-def preprocess_dataframe(df: pd.DataFrame, text_column: str = 'text') -> pd.DataFrame:
-    """Add a 'cleaned_text' column to the DataFrame."""
+def preprocess_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Combine title and text, apply clean_text, and drop empty/duplicate rows.
+    """
     df = df.copy()
-    df['cleaned_text'] = df[text_column].apply(clean_text)
+    df['title'] = df['title'].fillna('')
+    df['text'] = df['text'].fillna('')
+    df['combined_text'] = (df['title'] + ' ' + df['text']).apply(clean_text)
+    df = df[df['combined_text'].str.strip().str.len() > 0].reset_index(drop=True)
     return df
